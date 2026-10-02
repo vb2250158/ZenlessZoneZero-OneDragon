@@ -478,7 +478,15 @@ class PcControllerBase(ControllerBase):
         if to_pos is None:
             log.error('拖拽终点不在游戏窗口区域 (%s)', end)
             return
-        drag_mouse(from_pos, to_pos, duration=duration)
+        with owned_foreground_click(
+            self.game_win.get_hwnd(),
+            (int(from_pos.x), int(from_pos.y)),
+            self.game_win.active,
+        ) as can_press:
+            if not can_press():
+                log.error('游戏窗口未取得拖拽起点归属, 取消前台拖拽')
+                return
+            drag_mouse(from_pos, to_pos, duration=duration, before_press=can_press)
 
     def _background_drag(self, start: Point, end: Point, duration: float = 0.5) -> None:
         """后台拖拽：用 SetCursorPos 移动光标，配合 PostMessage WM_LBUTTONDOWN/UP。
@@ -634,34 +642,50 @@ def get_mouse_sensitivity():
     return speed.value
 
 
-def drag_mouse(start: Point, end: Point, duration: float = 0.5):
+def drag_mouse(
+    start: Point,
+    end: Point,
+    duration: float = 0.5,
+    before_press: Callable[[], bool] | None = None,
+) -> None:
     """按住鼠标左键进行画面拖动 (消除拖动后的惯性)。
 
     Args:
         start: 原位置
         end: 拖动位置
         duration: 拖动鼠标到目标位置，持续秒数
+        before_press: 移动到起点后, 按下前执行的目标归属检查。
     """
 
     # 移动到起点并按下
     pyautogui.moveTo(start.x, start.y)
-    pyautogui.mouseDown()
+    if before_press is not None and not before_press():
+        log.error('鼠标移动后游戏窗口丢失拖拽起点归属, 取消前台拖拽')
+        return
+    try:
+        pyautogui.mouseDown()
 
-    # 减去 PcControllerBase.SLEEP_BEFORE_DRAG_END 之后的间隔
-    duration_drag = max(duration - PcControllerBase.SLEEP_BEFORE_DRAG_END, PcControllerBase.DRAG_MIN_DURATION)
-    # 分步移动到终点
-    steps = max(int(duration_drag / 0.02), 5)
-    for i in range(1, steps + 1):
-        t = i / steps
-        cx = int(start.x + (end.x - start.x) * t)
-        cy = int(start.y + (end.y - start.y) * t)
-        pyautogui.moveTo(cx, cy)
-        ctypes.windll.user32.mouse_event(PcControllerBase.MOUSEEVENTF_MOVE, 0, 0, 0, 0)
-        time.sleep(duration_drag / steps)
-    # 松开之前先定住鼠标以消除滑动惯性
-    time.sleep(PcControllerBase.SLEEP_BEFORE_DRAG_END)
-    # 松开
-    pyautogui.mouseUp()
+        # 减去 PcControllerBase.SLEEP_BEFORE_DRAG_END 之后的间隔
+        duration_drag = max(
+            duration - PcControllerBase.SLEEP_BEFORE_DRAG_END,
+            PcControllerBase.DRAG_MIN_DURATION,
+        )
+        # 分步移动到终点
+        steps = max(int(duration_drag / 0.02), 5)
+        for i in range(1, steps + 1):
+            t = i / steps
+            cx = int(start.x + (end.x - start.x) * t)
+            cy = int(start.y + (end.y - start.y) * t)
+            pyautogui.moveTo(cx, cy)
+            ctypes.windll.user32.mouse_event(
+                PcControllerBase.MOUSEEVENTF_MOVE, 0, 0, 0, 0
+            )
+            time.sleep(duration_drag / steps)
+        # 松开之前先定住鼠标以消除滑动惯性
+        time.sleep(PcControllerBase.SLEEP_BEFORE_DRAG_END)
+    finally:
+        # 移动异常也必须释放已按下的鼠标。
+        pyautogui.mouseUp()
 
 
 def get_current_mouse_pos() -> Point:
