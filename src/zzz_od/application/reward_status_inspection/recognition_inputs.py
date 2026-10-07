@@ -14,6 +14,7 @@ import cv2
 
 from one_dragon.utils import gpu_executor
 from one_dragon.utils.log_utils import log
+from zzz_od.application.reward_status_inspection.header_geometry import header_columns
 
 if TYPE_CHECKING:
     from cv2.typing import MatLike
@@ -36,8 +37,7 @@ def native_ocr_input(ctx: ZContext, page: str, node: str) -> list[dict]:
     regions: list[dict] = []
     if page == 'city-fund' and node.startswith('city-status-'):
         # 大号档位在整屏检测时会合成一行；分列读取实际输入，不拆猜字符串。
-        for left, right in ((558, 762), (763, 968), (969, 1174), (1175, 1381),
-                            (1382, 1586), (1705, 1920)):
+        for left, right in header_columns(image):
             region = image[102:235, left:right]
             native = ocr_hits(gpu_executor.submit(ctx.ocr.run_ocr, region).result(timeout=15))
             mapped = [{**hit, 'inputRegion': 'reward-level-header', 'bbox': [hit['bbox'][0] + left, hit['bbox'][1] + 102,
