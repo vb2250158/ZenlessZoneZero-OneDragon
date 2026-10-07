@@ -64,3 +64,10 @@ area_list:
   - 530
   - 620
   - 582
+- area_name: 只读-历史标题拖动
+  area_type: none
+  pc_rect:
+  - 620
+  - 180
+  - 1580
+  - 220

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from one_dragon.base.geometry.point import Point
 from one_dragon.base.operation.operation_edge import node_from
 from one_dragon.base.operation.operation_node import operation_node
 from zzz_od.application.reward_status_inspection import reward_status_inspection_const
@@ -137,10 +138,17 @@ class RewardStatusInspectionApp(ZApplication):
     @node_from(from_name='读取奖励状态', status='继续')
     @operation_node(name='历史上一页')
     def previous_page(self) -> OperationRoundResult:
-        """只使用独立命名的历史翻页区域，禁止通用按钮兜底。"""
-        return self.round_by_click_area(
-            '丽都城募', '只读-历史上一页', success_wait=1, retry_wait=1
+        """用官方控制器向右拖动标题带，下一节点必须识别到较早档位。"""
+        area = self.ctx.screen_loader.get_area('丽都城募', '只读-历史标题拖动')
+        if area is None:
+            return self.round_fail('历史标题拖动区域未配置')
+        # 两端都在标题带，避开免费奖励、成长计划和所有购买入口。
+        self.ctx.controller.drag_to(
+            start=Point(area.x1, area.center.y),
+            end=Point(area.x2, area.center.y),
+            duration=1,
         )
+        return self.round_success('只读-历史标题拖动', wait=1)
 
     @node_from(from_name='读取奖励状态', status='完整')
     @operation_node(name='检查后返回大世界')
