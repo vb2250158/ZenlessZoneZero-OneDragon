@@ -1,3 +1,4 @@
+import cv2
 from cv2.typing import MatLike
 
 from one_dragon.base.operation.operation_edge import node_from
@@ -188,6 +189,17 @@ class BackToNormalWorld(ZOperation):
         ocr_word_list: list[str] = [i.data for i in ocr_result_list]
         agent_name_list = [i.value.agent_name for i in AgentEnum] + ['小黑']
         agent_name_list = [gt(i, 'game') for i in agent_name_list]
+        idx1, idx2 = str_utils.find_most_similar(ocr_word_list, agent_name_list)
+        if idx1 is not None and idx2 is not None:
+            return True
+
+        # 小标题容易把“妮可”读成“妮司”。只重试这个区域，不降低名字匹配门槛。
+        title_image, _ = cv2_utils.crop_image(screen, area.rect)
+        if title_image.size == 0:
+            return False
+        title_image = cv2.resize(title_image, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+        ocr_result_list = self.ctx.ocr_service.get_ocr_result_list(image=title_image)
+        ocr_word_list = [i.data for i in ocr_result_list]
         idx1, idx2 = str_utils.find_most_similar(ocr_word_list, agent_name_list)
         return idx1 is not None and idx2 is not None
 
