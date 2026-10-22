@@ -1,4 +1,5 @@
 import time
+from typing import ClassVar
 
 import cv2
 import numpy as np
@@ -17,10 +18,9 @@ from one_dragon.base.operation.operation_round_result import (
     OperationRoundResult,
 )
 from one_dragon.envs.env_config import ScreenshotMethodEnum
-from one_dragon.utils import cv2_utils, str_utils
+from one_dragon.utils import cv2_utils, debug_utils, str_utils
 from one_dragon.utils.i18_utils import gt
 from one_dragon.utils.log_utils import log
-from typing import ClassVar
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.zzz_operation import ZOperation
 
@@ -60,6 +60,7 @@ class EnterGame(ZOperation):
         self.interact_ignore_word_list: list[str] = []  # 进入游戏时 交互需要忽略的文本
 
         self.screenshot_func: str = self.ctx.controller.screenshot_method
+        self._saved_login_decisions: set[str] = set()
 
     def handle_init(self):
         # 本OP会被复用 多次登录时重置这个记录
@@ -68,6 +69,7 @@ class EnterGame(ZOperation):
         self.after_second_enter_click = False
         self.resource_download_start_time = None
         self.interact_ignore_word_list.clear()
+        self._saved_login_decisions.clear()
 
         # B服登录时采用BitBlt截图
         if self.ctx.game_account_config.game_region == GameRegionEnum.CNB.value.value:
@@ -108,10 +110,25 @@ class EnterGame(ZOperation):
         # 处理国服登录时账号密码输入有误的情况 通过登录按钮文本判断可能没登录成功 尝试返回重试
         result = self.round_by_find_area(self.last_screenshot, '打开游戏', '国服-账号密码进入游戏-新')
         if result.is_success:
-            self.round_by_click_area('打开游戏', '国服-返回按钮')
-            return self.round_retry(status='返回重试', wait=1)
+            self._save_login_decision(self.last_screenshot, 'login_form')
+        if self.already_login and result.is_success:
+            back_result = self.round_by_find_area(self.last_screenshot, '打开游戏', '国服-返回按钮')
+            if back_result.is_success:
+                self.round_by_click_area('打开游戏', '国服-返回按钮')
+                return self.round_retry(status='返回重试', wait=1)
 
         return self.round_retry(status='未知画面', wait=1)
+
+    def _save_login_decision(self, screen: MatLike, decision: str) -> None:
+        """每种登录决策保存一次识别输入，写入失败不改变登录流程。"""
+        if decision in self._saved_login_decisions or len(self._saved_login_decisions) >= 4:
+            return
+        self._saved_login_decisions.add(decision)
+        try:
+            name = debug_utils.save_debug_image(screen, prefix=f'EnterGameDecision_{decision}')
+            log.info('登录识别决策 %s 原始识别图 %s', decision, name)
+        except Exception:
+            log.warning('保存登录识别输入失败', exc_info=True)
 
     def check_login_related(self, screen: MatLike) -> OperationRoundResult | None:
         """
@@ -122,9 +139,27 @@ class EnterGame(ZOperation):
         # 先识别国服的退出 '按钮-退出登录-确定', 再识别 'B服新-登录记录'
         result = self.round_by_find_area(screen, '打开游戏', '标题-退出登录')
         if result.is_success:
+            self._save_login_decision(screen, 'logout_confirm')
             result2 = self.round_by_find_and_click_area(screen, '打开游戏', '按钮-退出登录-确定')
             if result2.is_success:
                 return self.round_wait(result2.status, wait=1)
+
+        # 保留账号的确认页不需要切换登录方式；按钮与收起的账号下拉框须同时存在。
+        if not self.force_login and self.ctx.game_account_config.game_region == GameRegionEnum.CN.value.value:
+            saved_result = self.round_by_find_area(screen, '打开游戏', '账号确认-进入游戏')
+            if saved_result.is_success:
+                account_result = self.round_by_find_area(screen, '打开游戏', '账号下拉-点击展开')
+                if account_result.is_success:
+                    if self.already_login:
+                        return self.round_retry('等待已保存账号登录', wait=1)
+                    self._save_login_decision(screen, 'saved_account')
+                    click_result = self.round_by_find_and_click_area(
+                        screen, '打开游戏', '账号确认-进入游戏', retry_wait=1,
+                    )
+                    if click_result.is_success:
+                        self.already_login = True
+                        return self.round_wait('已保存账号进入游戏', wait=1)
+                    return click_result
 
         # B服切换账号时会直接弹出这个框, 此时不需要点击切换账号
         result = self.round_by_find_area(screen, '打开游戏', 'B服新-登录记录')
@@ -479,6 +514,7 @@ class EnterGame(ZOperation):
             target_word_list
         )
         if match_word is not None and match_word_mrl is not None and match_word_mrl.max is not None:
+            self._save_login_decision(screen, 'login_error')
             time.sleep(0.5)  # 等待画面稳定
             self.ctx.controller.click(match_word_mrl.max.center)
             return self.round_wait(status=match_word, wait=1)
