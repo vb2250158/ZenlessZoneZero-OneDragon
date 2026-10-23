@@ -131,14 +131,25 @@ class ReadonlyNavigation:
         exhausted = self.before_action(operation)
         if exhausted is not None:
             return exhausted
-        result = operation.round_by_find_and_click_area(screen, area_screen, area_name)
+        result = operation.round_by_find_and_click_area(
+            screen, area_screen, area_name, before_input=lambda: self.input_allowed(operation),
+        )
         if not result.is_success:
-            return operation.round_fail(f'只读导航动作失败：{area_screen}/{area_name}')
+            return operation.round_fail(f'只读导航动作失败，输入结果不明：{area_screen}/{area_name}')
         return operation.round_wait(f'只读导航：{area_screen}/{area_name}', wait=1)
 
     def before_action(self, operation: Operation) -> OperationRoundResult | None:
         """启动确认与页面导航共用本次动作预算；失败尝试也计数。"""
+        if not self.input_allowed(operation):
+            return operation.round_fail('只读任务已停止或暂停，取消输入')
         if self.action_count >= self.MAX_ACTIONS:
             return operation.round_fail('只读导航动作次数已达上限')
         self.action_count += 1
         return None
+
+    @staticmethod
+    def input_allowed(operation: Operation) -> bool:
+        """读取原生任务状态；缺少状态也停止，防止不明运行上下文发出输入。"""
+        context = operation.ctx.run_context
+        return (getattr(context, 'is_context_stop', True) is False
+                and getattr(context, 'is_context_pause', True) is False)

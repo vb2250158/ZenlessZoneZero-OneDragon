@@ -310,7 +310,8 @@ class PcControllerBase(ControllerBase):
         win32api.SetCursorPos((screen_x, screen_y))
 
     def click(self, pos: Point = None, press_time: float = 0.1, pc_alt: bool = False,
-              gamepad_key: str | None = None) -> bool:
+              gamepad_key: str | None = None,
+              before_input: Callable[[], bool] | None = None) -> bool:
         """点击位置。
 
         Args:
@@ -322,6 +323,11 @@ class PcControllerBase(ControllerBase):
         Returns:
             不在窗口区域时不点击 返回False
         """
+        if before_input is not None:
+            # 后台切换输入模式可能发送额外按键，尚无逐次许可合同，严格入口拒绝。
+            if not before_input() or self.background_mode:
+                return False
+            return self._foreground_click(pos, press_time, pc_alt, before_input=before_input)
         if self.background_mode:
             if gamepad_key:
                 return self._gamepad_click(gamepad_key)
@@ -329,7 +335,10 @@ class PcControllerBase(ControllerBase):
 
         return self._foreground_click(pos, press_time, pc_alt)
 
-    def _foreground_click(self, pos: Point | None, press_time: float = 0.1, pc_alt: bool = False) -> bool:
+    def _foreground_click(
+        self, pos: Point | None, press_time: float = 0.1, pc_alt: bool = False,
+        before_input: Callable[[], bool] | None = None,
+    ) -> bool:
         """前台点击：通过 pyautogui 点击，可选 ALT 解锁光标。
 
         Args:
@@ -349,23 +358,37 @@ class PcControllerBase(ControllerBase):
         else:
             click_pos = get_current_mouse_pos()
 
+        def task_permits_input() -> bool:
+            """Stop 与暂停读取使用调用方的运行上下文，不缓存许可。"""
+            return before_input is None or before_input()
+
+        if not task_permits_input():
+            return False
         with owned_foreground_click(
             self.game_win.get_hwnd(),
             (int(click_pos.x), int(click_pos.y)),
             self.game_win.active,
         ) as can_press:
-            if not can_press():
+            def permitted() -> bool:
+                """归属检查之后再读任务状态，作为按下前最后一项检查。"""
+                return can_press() and task_permits_input()
+
+            if not permitted():
                 log.error('游戏窗口未取得点击点归属，取消前台点击')
                 return False
+            alt_pressed = False
             try:
                 if pc_alt:
+                    if not permitted():
+                        return False
                     self.keyboard_controller.keyboard.press(keyboard.Key.alt)
+                    alt_pressed = True
                     time.sleep(0.2)
                 return win_click(
-                    click_pos, press_time=press_time, before_press=can_press
+                    click_pos, press_time=press_time, before_press=permitted
                 )
             finally:
-                if pc_alt:
+                if alt_pressed:
                     self.keyboard_controller.keyboard.release(keyboard.Key.alt)
 
     def _gamepad_click(self, gamepad_key: str | None) -> bool:
@@ -609,6 +632,8 @@ def win_click(
     if pos is None:
         pos = get_current_mouse_pos()
 
+    if before_press is not None and not before_press():
+        return False
     pyautogui.moveTo(pos.x, pos.y)
     if before_press is not None and not before_press():
         log.error('鼠标移动后游戏窗口丢失点击点归属，取消前台点击')

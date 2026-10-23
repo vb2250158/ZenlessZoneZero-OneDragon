@@ -176,9 +176,17 @@ class EnterGame(ZOperation):
                         if exhausted is not None:
                             return exhausted
                     self._save_login_decision(screen, 'saved_account')
-                    click_result = self.round_by_find_and_click_area(
-                        screen, '打开游戏', '账号确认-进入游戏', retry_wait=1,
-                    )
+                    if self.readonly_navigation:
+                        click_result = self.round_by_find_and_click_area(
+                            screen, '打开游戏', '账号确认-进入游戏',
+                            before_input=lambda: self._readonly_policy.input_allowed(self),
+                        )
+                        if not click_result.is_success:
+                            return self.round_fail('只读账号确认失败，输入结果不明')
+                    else:
+                        click_result = self.round_by_find_and_click_area(
+                            screen, '打开游戏', '账号确认-进入游戏', retry_wait=1,
+                        )
                     if click_result.is_success:
                         self.already_login = True
                         return self.round_wait('已保存账号进入游戏', wait=1)
@@ -423,6 +431,9 @@ class EnterGame(ZOperation):
         Returns:
             有处理结果时返回对应结果，否则返回 None。
         """
+        if self.readonly_navigation:
+            return self._check_readonly_data_updated(screen, back_to_check_screen)
+
         message_result = self.round_by_find_area(
             screen,
             '打开游戏',
@@ -431,10 +442,6 @@ class EnterGame(ZOperation):
         if not message_result.is_success:
             return None
 
-        if self.readonly_navigation:
-            exhausted = self._readonly_policy.before_action(self)
-            if exhausted is not None:
-                return exhausted
         confirm_result = self.round_by_find_and_click_area(
             screen,
             '打开游戏',
@@ -444,6 +451,52 @@ class EnterGame(ZOperation):
         if not confirm_result.is_success:
             return confirm_result
 
+        self.after_second_enter_click = False
+        self.resource_download_start_time = None
+        if back_to_check_screen:
+            return self.round_success(EnterGame.STATUS_GAME_DATA_UPDATED, wait=3)
+        return self.round_wait(EnterGame.STATUS_GAME_DATA_UPDATED, wait=3)
+
+    def _check_readonly_data_updated(
+        self, screen: MatLike, back_to_check_screen: bool,
+    ) -> OperationRoundResult | None:
+        """只接受登记提示和按钮的完整 OCR 文本，模糊命中不授予确认权限。"""
+        message_area = self.ctx.screen_loader.get_area('打开游戏', '游戏数据更新提示')
+        confirm_area = self.ctx.screen_loader.get_area('打开游戏', '游戏数据更新-确定')
+        if screen is None or message_area is None or confirm_area is None:
+            return self.round_fail('只读更新确认缺少截图或登记区域')
+        if not message_area.can_match or not confirm_area.can_match:
+            return self.round_fail('只读更新确认缺少识别规则')
+        words = self.ctx.ocr_service.get_ocr_result_list(
+            image=screen, rect=message_area.rect, color_range=message_area.color_range,
+            crop_first=True,
+        )
+        text = ''.join(''.join(word.data.split()) for word in words)
+        if not text:
+            return None
+        expected = ''.join(gt(message_area.text, 'game').split())
+        if text != expected:
+            # 拒绝与更新有关的非许可提示；其它页面由后续原生严格识别处理。
+            if ('游戏数据' in text or '更新' in text
+                    or self.round_by_find_area(screen, '打开游戏', '游戏数据更新-确定').is_success):
+                return self.round_fail('只读启动拒绝未知或失败的资源更新提示')
+            return None
+        buttons = self.ctx.ocr_service.get_ocr_result_list(
+            image=screen, rect=confirm_area.rect, color_range=confirm_area.color_range,
+            crop_first=True,
+        )
+        if ''.join(''.join(word.data.split()) for word in buttons) != ''.join(gt(confirm_area.text, 'game').split()):
+            return self.round_fail('只读资源更新确认控件不明确')
+        exhausted = self._readonly_policy.before_action(self)
+        if exhausted is not None:
+            return exhausted
+        # 识别与点击共用该帧；最后的 Stop 检查由控制器传到实际按下前。
+        result = self.round_by_click_area(
+            '打开游戏', '游戏数据更新-确定',
+            before_input=lambda: self._readonly_policy.input_allowed(self),
+        )
+        if not result.is_success:
+            return self.round_fail('只读资源更新确认失败，输入结果不明')
         self.after_second_enter_click = False
         self.resource_download_start_time = None
         if back_to_check_screen:
@@ -712,7 +765,15 @@ class EnterGame(ZOperation):
                     exhausted = self._readonly_policy.before_action(self)
                     if exhausted is not None:
                         return exhausted
-                click_result = self.round_by_click_area('打开游戏', '点击进入游戏')
+                if self.readonly_navigation:
+                    click_result = self.round_by_click_area(
+                        '打开游戏', '点击进入游戏',
+                        before_input=lambda: self._readonly_policy.input_allowed(self),
+                    )
+                    if not click_result.is_success:
+                        return self.round_fail('只读进入游戏点击失败，输入结果不明')
+                else:
+                    click_result = self.round_by_click_area('打开游戏', '点击进入游戏')
                 if click_result.is_success:
                     if self.after_first_enter_click:
                         self.after_second_enter_click = True
