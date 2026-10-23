@@ -11,12 +11,14 @@ from zzz_od.game_data.agent import AgentEnum
 from zzz_od.hollow_zero.event import hollow_event_utils
 from zzz_od.hollow_zero.hollow_exit_by_menu import HollowExitByMenu
 from zzz_od.operation.map_transport import MapTransport
+from zzz_od.operation.readonly_navigation import ReadonlyNavigation
 from zzz_od.operation.zzz_operation import ZOperation
 
 
 class BackToNormalWorld(ZOperation):
 
-    def __init__(self, ctx: ZContext, ensure_normal_world: bool = False, allow_battle: bool = False):
+    def __init__(self, ctx: ZContext, ensure_normal_world: bool = False, allow_battle: bool = False,
+                 *, readonly_navigation: bool = False):
         """
         需要保证在任何情况下调用，都能返回大世界，让后续的应用可执行
 
@@ -26,13 +28,18 @@ class BackToNormalWorld(ZOperation):
             allow_battle (bool): 是否允许在战斗状态直接返回成功（锄大地传送后用，让调用方处理战斗）。
                 启用时调用方必须处理返回的 status='大世界-战斗'，否则角色将卡在战斗画面。
         """
-        ZOperation.__init__(self, ctx, op_name=gt('返回大世界'))
+        ZOperation.__init__(self, ctx, op_name=gt('返回大世界'),
+                            timeout_seconds=60 if readonly_navigation else -1)
+
+        self.readonly_navigation: bool = readonly_navigation
+        self._readonly_policy: ReadonlyNavigation = ReadonlyNavigation()
 
         self.ensure_normal_world: bool = ensure_normal_world  # 是否回到普通大世界
         self.allow_battle: bool = allow_battle  # 是否允许战斗状态直接返回
         self.handle_init()
 
     def handle_init(self) -> None:
+        self._readonly_policy.reset()
         self.last_dialog_idx: int = -1  # 上次选择的对话选项下标
         self.click_exit_battle: bool = False  # 是否点击了退出战斗
         self.prefer_dialog_confirm: bool = False  # 第一次优先取消，后续确认/取消轮流点击
@@ -47,6 +54,12 @@ class BackToNormalWorld(ZOperation):
         识别游戏画面
         :return:
         """
+        if self.readonly_navigation:
+            return self._readonly_policy.navigate(
+                self, self.last_screenshot, '大世界-普通',
+                accept_world_variant=not self.ensure_normal_world,
+            )
+
         screen_name_list = ['大世界-普通', '大世界-勘域']
         current_screen = self.check_and_update_current_screen()
         if current_screen in screen_name_list:

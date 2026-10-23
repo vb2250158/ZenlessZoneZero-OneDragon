@@ -9,6 +9,7 @@ from zzz_od.application.reward_status_inspection.reward_status_inspection_operat
     RewardStatusInspectionOperation,
 )
 from zzz_od.application.zzz_application import ZApplication
+from zzz_od.operation.enter_game.open_and_enter_game import OpenAndEnterGame
 
 if TYPE_CHECKING:
     from one_dragon.base.operation.operation_round_result import OperationRoundResult
@@ -23,7 +24,8 @@ class RewardStatusInspectionApp(ZApplication):
         if page not in {'daily', 'city-fund'}:
             raise ValueError('不支持的奖励检查页面')
         ZApplication.__init__(self, ctx, reward_status_inspection_const.APP_ID,
-                              op_name='奖励状态检查启动')
+                              op_name='奖励状态检查启动',
+                              op_to_enter_game=OpenAndEnterGame(ctx, readonly_navigation=True))
         self.page: str = page
 
     @operation_node(name='执行奖励状态只读检查', is_start_node=True, screenshot_before_round=False)

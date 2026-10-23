@@ -17,13 +17,18 @@ from one_dragon.utils.log_utils import log
 from zzz_od.application.reward_status_inspection.header_geometry import header_columns
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cv2.typing import MatLike
 
     from one_dragon.base.matcher.match_result import MatchResultList
     from zzz_od.context.zzz_context import ZContext
 
 
-def native_ocr_input(ctx: ZContext, page: str, node: str) -> list[dict]:
+def native_ocr_input(
+    ctx: ZContext, page: str, node: str,
+    *, validate_input: Callable[[MatLike], None] | None = None,
+) -> list[dict]:
     """使用官方控制器原图作为本次独立 OCR 输入，默认不向磁盘导出。
 
     此检查需读取 UID，故使用控制器原图；普通截图的 UID 遮挡不变。
@@ -32,6 +37,8 @@ def native_ocr_input(ctx: ZContext, page: str, node: str) -> list[dict]:
     image = ctx.controller.get_screenshot(independent=True)
     if image is None or image.shape[:2] != (1080, 1920):
         raise ValueError('奖励状态检查需要原生 1920x1080 游戏窗口输入')
+    if validate_input is not None:
+        validate_input(image)
     result = gpu_executor.submit(ctx.ocr.run_ocr, image).result(timeout=15)
     hits = ocr_hits(result)
     regions: list[dict] = []
