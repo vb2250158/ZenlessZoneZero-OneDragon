@@ -10,8 +10,9 @@ from zzz_od.operation.enter_game.open_game import OpenGame
 
 class OpenAndEnterGame(Operation):
 
-    def __init__(self, ctx: ZContext):
+    def __init__(self, ctx: ZContext, *, readonly_navigation: bool = False):
         self.ctx: ZContext = ctx
+        self.readonly_navigation: bool = readonly_navigation
         Operation.__init__(self, ctx, op_name=gt('打开并登录游戏'),
                            need_check_game_win=False)
 
@@ -26,5 +27,5 @@ class OpenAndEnterGame(Operation):
     @operation_node(name='进入游戏')
     def enter_game(self) -> OperationRoundResult:
         from zzz_od.operation.enter_game.enter_game import EnterGame
-        op = EnterGame(self.ctx)
+        op = EnterGame(self.ctx, readonly_navigation=self.readonly_navigation)
         return self.round_by_op_result(op.execute())

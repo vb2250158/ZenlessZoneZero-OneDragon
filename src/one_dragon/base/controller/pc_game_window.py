@@ -2,6 +2,9 @@ import ctypes
 from ctypes.wintypes import RECT
 
 import pyautogui
+import win32api
+import win32con
+import win32gui
 import win32ui
 from pygetwindow import Win32Window
 
@@ -122,6 +125,8 @@ class PcGameWindow:
         win = self.get_win()
         if win is None:
             return False
+        if not self._restore_offscreen_window():
+            return False
         if self.is_win_active:
             return True
 
@@ -151,6 +156,37 @@ class PcGameWindow:
                     return False
                 log.error('切换到游戏窗口失败', exc_info=True)
                 return False
+
+    def _restore_offscreen_window(self) -> bool:
+        """完全不在显示器内的窗口先恢复位置，避免映射到屏幕外点击点。
+
+        只移动本对象已绑定的游戏窗口；负坐标的有效副屏位置保留。
+        移动失败或句柄失效时不继续输入。
+        """
+        win = self.get_win()
+        hwnd = self.get_hwnd()
+        if win is None or hwnd is None:
+            return False
+        try:
+            if win.isMinimized is True:
+                win.restore()
+            rect = win32gui.GetWindowRect(hwnd)
+            monitor = win32api.GetMonitorInfo(
+                win32api.MonitorFromRect(rect, win32con.MONITOR_DEFAULTTONEAREST)
+            )
+            left, top, right, bottom = monitor['Monitor']
+            if max(rect[0], left) < min(rect[2], right) and max(rect[1], top) < min(rect[3], bottom):
+                return True
+            work = monitor['Work']
+            win.moveTo(work[0], work[1])
+            moved = win32gui.GetWindowRect(hwnd)
+            restored = max(moved[0], left) < min(moved[2], right) and max(moved[1], top) < min(moved[3], bottom)
+            if restored:
+                log.warning('游戏窗口完全位于屏幕外，已恢复到显示器工作区')
+            return restored
+        except Exception:
+            log.error('恢复屏幕外游戏窗口失败', exc_info=True)
+            return False
 
     @property
     def win_rect(self) -> Rect | None:
@@ -224,6 +260,8 @@ class PcGameWindow:
         :param game_pos: 默认分辨率下的游戏窗口里的坐标
         :return: 当前分辨率下的屏幕中的坐标
         """
+        if not self._restore_offscreen_window():
+            return None
         rect = self.win_rect
         if rect is None:
             return None
