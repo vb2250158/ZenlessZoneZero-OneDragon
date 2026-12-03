@@ -13,6 +13,8 @@ from one_dragon.utils import cv2_utils, str_utils
 from one_dragon.utils.i18_utils import gt
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from one_dragon.base.operation.one_dragon_context import OneDragonContext
 
 
@@ -236,6 +238,7 @@ def find_and_click_area(
     area_name: str,
     crop_first: bool = True,
     center_x: bool = False,
+    before_input: Callable[[], bool] | None = None,
 ) -> OcrClickResultEnum:
     """
     在一个区域匹配成功后进行点击
@@ -247,6 +250,7 @@ def find_and_click_area(
         area_name: 区域名称
         crop_first: 在传入区域时 是否先裁剪再进行文本识别
         center_x: 模板区域点击时是否固定使用游戏中心点的 x 坐标
+        before_input: 可选的任务输入许可，识别后及控制器实际输入前重新核验。
 
     Returns:
         OcrClickResultEnum: 点击结果
@@ -256,6 +260,20 @@ def find_and_click_area(
         return OcrClickResultEnum.AREA_NO_CONFIG
     if (area.is_text_area or area.is_template_area) and not area.can_match:
         return OcrClickResultEnum.OCR_CLICK_NOT_FOUND
+
+    def click_at(point: Point) -> OcrClickResultEnum:
+        """保留最终控制器结果；有任务许可时传到实际按下的位置。"""
+        if before_input is not None:
+            if not before_input():
+                return OcrClickResultEnum.OCR_CLICK_FAIL
+            clicked = ctx.controller.click(
+                point, pc_alt=area.pc_alt, gamepad_key=area.gamepad_key,
+                before_input=before_input,
+            )
+        else:
+            clicked = ctx.controller.click(point, pc_alt=area.pc_alt, gamepad_key=area.gamepad_key)
+        return OcrClickResultEnum.OCR_CLICK_SUCCESS if clicked is True else OcrClickResultEnum.OCR_CLICK_FAIL
+
     if area.is_text_area:
         ocr_result_list = ctx.ocr_service.get_ocr_result_list(
             image=screen,
@@ -266,10 +284,7 @@ def find_and_click_area(
 
         for ocr_result in ocr_result_list:
             if str_utils.find_by_lcs(gt(area.text, 'game'), ocr_result.data, percent=area.lcs_percent):
-                if ctx.controller.click(ocr_result.center, pc_alt=area.pc_alt, gamepad_key=area.gamepad_key):
-                    return OcrClickResultEnum.OCR_CLICK_SUCCESS
-                else:
-                    return OcrClickResultEnum.OCR_CLICK_FAIL
+                return click_at(ocr_result.center)
 
         return OcrClickResultEnum.OCR_CLICK_NOT_FOUND
     elif area.is_template_area:
@@ -283,13 +298,9 @@ def find_and_click_area(
         matched_center = mrl.max.center + rect.left_top
         to_click = Point(ctx.controller.center_point.x, matched_center.y) if center_x else matched_center
 
-        if ctx.controller.click(to_click, pc_alt=area.pc_alt, gamepad_key=area.gamepad_key):
-            return OcrClickResultEnum.OCR_CLICK_SUCCESS
-        else:
-            return OcrClickResultEnum.OCR_CLICK_FAIL
+        return click_at(to_click)
     else:
-        ctx.controller.click(area.center, pc_alt=area.pc_alt, gamepad_key=area.gamepad_key)
-        return OcrClickResultEnum.OCR_CLICK_SUCCESS
+        return click_at(area.center)
 
 
 def scroll_area(
