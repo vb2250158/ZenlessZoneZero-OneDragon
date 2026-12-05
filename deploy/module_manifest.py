@@ -69,6 +69,7 @@ if not getattr(sys, 'frozen', False):
     import win32clipboard
     import win32con
     import win32gui
+    import win32process
     import win32ui
     import winreg
     import yaml
@@ -87,13 +88,13 @@ if not getattr(sys, 'frozen', False):
     from collections.abc import Callable, Iterable, Iterator, Sequence
     from colorama import Fore, Style, init
     from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
-    from contextlib import suppress
+    from contextlib import contextmanager, suppress
     from copy import deepcopy
     from ctypes import wintypes
     from ctypes.wintypes import DWORD, HANDLE, RECT, SHORT, UINT, WCHAR, WORD
     from cv2.typing import MatLike
     from dataclasses import dataclass, field, fields
-    from datetime import datetime, timedelta
+    from datetime import UTC, datetime, timedelta
     from email.header import Header
     from email.mime.image import MIMEImage
     from email.mime.multipart import MIMEMultipart
@@ -101,6 +102,7 @@ if not getattr(sys, 'frozen', False):
     from email.utils import formataddr
     from enum import Enum, IntEnum, StrEnum
     from functools import cached_property, lru_cache, partial, wraps
+    from hashlib import sha256
     from importlib import metadata
     from io import BytesIO
     from logging import DEBUG
