@@ -905,6 +905,7 @@ class Operation(OperationBase):
         until_not_find_all: list[tuple[str, str]] = None,
         crop_first: bool = True,
         center_x: bool = False,
+        before_input: Callable[[], bool] | None = None,
     ) -> OperationRoundResult:
         """在屏幕上查找并点击目标区域。
 
@@ -966,14 +967,21 @@ class Operation(OperationBase):
                 return self.round_success(status=area_name, wait=success_wait, wait_round_time=success_wait_round)
 
         time.sleep(pre_delay)
-        click = screen_utils.find_and_click_area(
-            ctx=self.ctx,
-            screen=screen,
-            screen_name=screen_name,
-            area_name=area_name,
-            crop_first=crop_first,
-            center_x=center_x,
-        )
+        try:
+            click = screen_utils.find_and_click_area(
+                ctx=self.ctx,
+                screen=screen,
+                screen_name=screen_name,
+                area_name=area_name,
+                crop_first=crop_first,
+                center_x=center_x,
+                before_input=before_input,
+            )
+        except Exception:
+            if before_input is None:
+                raise
+            log.error('严格区域动作异常，输入结果不明，终止本次操作', exc_info=True)
+            return self.round_fail('严格区域动作异常，输入结果不明')
         if click == OcrClickResultEnum.OCR_CLICK_SUCCESS:
             self.node_clicked = True
             self.update_screen_after_operation(screen_name, area_name)
@@ -1105,7 +1113,8 @@ class Operation(OperationBase):
             self, screen_name: str, area_name: str, click_left_top: bool = False,
             pre_delay: float = 0.0,
             success_wait: float | None = None, success_wait_round: float | None = None,
-            retry_wait: float | None = None, retry_wait_round: float | None = None
+            retry_wait: float | None = None, retry_wait_round: float | None = None,
+            before_input: Callable[[], bool] | None = None,
     ) -> OperationRoundResult:
         """点击特定区域。
 
@@ -1128,7 +1137,17 @@ class Operation(OperationBase):
 
         to_click = area.left_top if click_left_top else area.center
         time.sleep(pre_delay)
-        click = self.ctx.controller.click(pos=to_click, pc_alt=area.pc_alt, gamepad_key=area.gamepad_key)
+        if before_input is not None:
+            if not before_input():
+                return self.round_fail('任务已停止或暂停，取消输入')
+            try:
+                click = self.ctx.controller.click(pos=to_click, pc_alt=area.pc_alt,
+                                                  gamepad_key=area.gamepad_key, before_input=before_input)
+            except Exception:
+                log.error('严格坐标动作异常，输入结果不明，终止本次操作', exc_info=True)
+                return self.round_fail('严格坐标动作异常，输入结果不明')
+        else:
+            click = self.ctx.controller.click(pos=to_click, pc_alt=area.pc_alt, gamepad_key=area.gamepad_key)
         if click:
             self.update_screen_after_operation(screen_name, area_name)
             return self.round_success(status=area_name, wait=success_wait, wait_round_time=success_wait_round)

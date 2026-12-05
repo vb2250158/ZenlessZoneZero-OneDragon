@@ -18,22 +18,28 @@ from one_dragon.base.operation.operation_round_result import (
     OperationRoundResult,
 )
 from one_dragon.envs.env_config import ScreenshotMethodEnum
-from one_dragon.utils import cv2_utils, str_utils
+from one_dragon.utils import cv2_utils, debug_utils, str_utils
 from one_dragon.utils.i18_utils import gt
 from one_dragon.utils.log_utils import log
 from zzz_od.context.zzz_context import ZContext
+from zzz_od.operation.readonly_navigation import ReadonlyNavigation
 from zzz_od.operation.zzz_operation import ZOperation
 
 
 class EnterGame(ZOperation):
+    readonly_navigation: bool = False
     STATUS_GAME_DATA_UPDATED: ClassVar[str] = '游戏数据已更新'
     STATUS_LOGIN_SUCCESS: ClassVar[str] = '登录成功'
     STATUS_LOADING: ClassVar[str] = '加载中'
+    STATUS_READONLY_SCREEN: ClassVar[str] = '只读已识别页面'
     MAX_LOADING_SECONDS: ClassVar[float] = 180
     MAX_RESOURCE_DOWNLOAD_SECONDS: ClassVar[float] = 1200
 
-    def __init__(self, ctx: ZContext, switch: bool = False):
-        ZOperation.__init__(self, ctx, op_name=gt('进入游戏'), op_callback=self.restore_screenshot_func)
+    def __init__(self, ctx: ZContext, switch: bool = False, *, readonly_navigation: bool = False):
+        ZOperation.__init__(self, ctx, op_name=gt('进入游戏'), op_callback=self.restore_screenshot_func,
+                            timeout_seconds=1440 if readonly_navigation else -1)
+        self.readonly_navigation = readonly_navigation
+        self._readonly_policy: ReadonlyNavigation = ReadonlyNavigation()
 
         self.force_login: bool = (
             self.ctx.one_dragon_config.current_instance_should_force_login
@@ -60,6 +66,7 @@ class EnterGame(ZOperation):
         self.interact_ignore_word_list: list[str] = []  # 进入游戏时 交互需要忽略的文本
 
         self.screenshot_func: str = self.ctx.controller.screenshot_method
+        self._saved_login_decisions: set[str] = set()
 
     def handle_init(self):
         # 本OP会被复用 多次登录时重置这个记录
@@ -68,6 +75,8 @@ class EnterGame(ZOperation):
         self.after_second_enter_click = False
         self.resource_download_start_time = None
         self.interact_ignore_word_list.clear()
+        self._saved_login_decisions.clear()
+        self._readonly_policy.reset()
 
         # B服登录时采用BitBlt截图
         if self.ctx.game_account_config.game_region == GameRegionEnum.CNB.value.value:
@@ -89,9 +98,19 @@ class EnterGame(ZOperation):
         if self.last_screenshot is None:
             return self.round_retry('未获取到游戏截图', wait=1)
 
+        if self.readonly_navigation and self.force_login:
+            return self.round_fail('只读启动不允许切换账号或输入凭据')
+
         data_updated_result = self.check_game_data_updated(self.last_screenshot, back_to_check_screen=False)
         if data_updated_result is not None:
             return data_updated_result
+
+        if self.readonly_navigation:
+            blocked = self._readonly_policy.guard(self, self.last_screenshot)
+            if blocked is not None:
+                return blocked
+            if self._readonly_policy.classify(self, self.last_screenshot) is not None:
+                return self.round_success(EnterGame.STATUS_READONLY_SCREEN)
 
         match_word, _ = self.check_enter_click_status_text(self.last_screenshot)
         if match_word is not None:
@@ -108,10 +127,25 @@ class EnterGame(ZOperation):
         # 处理国服登录时账号密码输入有误的情况 通过登录按钮文本判断可能没登录成功 尝试返回重试
         result = self.round_by_find_area(self.last_screenshot, '打开游戏', '国服-账号密码进入游戏-新')
         if result.is_success:
-            self.round_by_click_area('打开游戏', '国服-返回按钮')
-            return self.round_retry(status='返回重试', wait=1)
+            self._save_login_decision(self.last_screenshot, 'login_form')
+        if self.already_login and result.is_success:
+            back_result = self.round_by_find_area(self.last_screenshot, '打开游戏', '国服-返回按钮')
+            if back_result.is_success:
+                self.round_by_click_area('打开游戏', '国服-返回按钮')
+                return self.round_retry(status='返回重试', wait=1)
 
         return self.round_retry(status='未知画面', wait=1)
+
+    def _save_login_decision(self, screen: MatLike, decision: str) -> None:
+        """每种登录决策保存一次识别输入，写入失败不改变登录流程。"""
+        if decision in self._saved_login_decisions or len(self._saved_login_decisions) >= 4:
+            return
+        self._saved_login_decisions.add(decision)
+        try:
+            name = debug_utils.save_debug_image(screen, prefix=f'EnterGameDecision_{decision}')
+            log.info('登录识别决策 %s 原始识别图 %s', decision, name)
+        except Exception:
+            log.warning('保存登录识别输入失败', exc_info=True)
 
     def check_login_related(self, screen: MatLike) -> OperationRoundResult | None:
         """
@@ -122,9 +156,48 @@ class EnterGame(ZOperation):
         # 先识别国服的退出 '按钮-退出登录-确定', 再识别 'B服新-登录记录'
         result = self.round_by_find_area(screen, '打开游戏', '标题-退出登录')
         if result.is_success:
+            self._save_login_decision(screen, 'logout_confirm')
+            if self.readonly_navigation:
+                return self.round_fail('只读启动拒绝退出登录确认')
             result2 = self.round_by_find_and_click_area(screen, '打开游戏', '按钮-退出登录-确定')
             if result2.is_success:
                 return self.round_wait(result2.status, wait=1)
+
+        # 保留账号的确认页不需要切换登录方式；按钮与收起的账号下拉框须同时存在。
+        if not self.force_login and self.ctx.game_account_config.game_region == GameRegionEnum.CN.value.value:
+            saved_result = self.round_by_find_area(screen, '打开游戏', '账号确认-进入游戏')
+            if saved_result.is_success:
+                account_result = self.round_by_find_area(screen, '打开游戏', '账号下拉-点击展开')
+                if account_result.is_success:
+                    if self.already_login:
+                        return self.round_retry('等待已保存账号登录', wait=1)
+                    if self.readonly_navigation:
+                        exhausted = self._readonly_policy.before_action(self)
+                        if exhausted is not None:
+                            return exhausted
+                    self._save_login_decision(screen, 'saved_account')
+                    if self.readonly_navigation:
+                        click_result = self.round_by_find_and_click_area(
+                            screen, '打开游戏', '账号确认-进入游戏',
+                            before_input=lambda: self._readonly_policy.input_allowed(self),
+                        )
+                        if not click_result.is_success:
+                            return self.round_fail('只读账号确认失败，输入结果不明')
+                    else:
+                        click_result = self.round_by_find_and_click_area(
+                            screen, '打开游戏', '账号确认-进入游戏', retry_wait=1,
+                        )
+                    if click_result.is_success:
+                        self.already_login = True
+                        return self.round_wait('已保存账号进入游戏', wait=1)
+                    return click_result
+
+        if self.readonly_navigation:
+            # 保留上面的已保存账号确认；不进入账号列表、凭据或其它登录方式。
+            result = self.round_by_find_area(screen, '打开游戏', '点击进入游戏')
+            if result.is_success:
+                return self.round_success('点击进入游戏', wait=1)
+            return self.round_fail('只读启动需要已保存账号或明确进入游戏页面')
 
         # B服切换账号时会直接弹出这个框, 此时不需要点击切换账号
         result = self.round_by_find_area(screen, '打开游戏', 'B服新-登录记录')
@@ -358,6 +431,9 @@ class EnterGame(ZOperation):
         Returns:
             有处理结果时返回对应结果，否则返回 None。
         """
+        if self.readonly_navigation:
+            return self._check_readonly_data_updated(screen, back_to_check_screen)
+
         message_result = self.round_by_find_area(
             screen,
             '打开游戏',
@@ -381,12 +457,61 @@ class EnterGame(ZOperation):
             return self.round_success(EnterGame.STATUS_GAME_DATA_UPDATED, wait=3)
         return self.round_wait(EnterGame.STATUS_GAME_DATA_UPDATED, wait=3)
 
+    def _check_readonly_data_updated(
+        self, screen: MatLike, back_to_check_screen: bool,
+    ) -> OperationRoundResult | None:
+        """只接受登记提示和按钮的完整 OCR 文本，模糊命中不授予确认权限。"""
+        message_area = self.ctx.screen_loader.get_area('打开游戏', '游戏数据更新提示')
+        confirm_area = self.ctx.screen_loader.get_area('打开游戏', '游戏数据更新-确定')
+        if screen is None or message_area is None or confirm_area is None:
+            return self.round_fail('只读更新确认缺少截图或登记区域')
+        if not message_area.can_match or not confirm_area.can_match:
+            return self.round_fail('只读更新确认缺少识别规则')
+        words = self.ctx.ocr_service.get_ocr_result_list(
+            image=screen, rect=message_area.rect, color_range=message_area.color_range,
+            crop_first=True,
+        )
+        text = ''.join(''.join(word.data.split()) for word in words)
+        if not text:
+            return None
+        expected = ''.join(gt(message_area.text, 'game').split())
+        if text != expected:
+            # 拒绝与更新有关的非许可提示；其它页面由后续原生严格识别处理。
+            if ('游戏数据' in text or '更新' in text
+                    or self.round_by_find_area(screen, '打开游戏', '游戏数据更新-确定').is_success):
+                return self.round_fail('只读启动拒绝未知或失败的资源更新提示')
+            return None
+        buttons = self.ctx.ocr_service.get_ocr_result_list(
+            image=screen, rect=confirm_area.rect, color_range=confirm_area.color_range,
+            crop_first=True,
+        )
+        if ''.join(''.join(word.data.split()) for word in buttons) != ''.join(gt(confirm_area.text, 'game').split()):
+            return self.round_fail('只读资源更新确认控件不明确')
+        exhausted = self._readonly_policy.before_action(self)
+        if exhausted is not None:
+            return exhausted
+        # 识别与点击共用该帧；最后的 Stop 检查由控制器传到实际按下前。
+        result = self.round_by_click_area(
+            '打开游戏', '游戏数据更新-确定',
+            before_input=lambda: self._readonly_policy.input_allowed(self),
+        )
+        if not result.is_success:
+            return self.round_fail('只读资源更新确认失败，输入结果不明')
+        self.after_second_enter_click = False
+        self.resource_download_start_time = None
+        if back_to_check_screen:
+            return self.round_success(EnterGame.STATUS_GAME_DATA_UPDATED, wait=3)
+        return self.round_wait(EnterGame.STATUS_GAME_DATA_UPDATED, wait=3)
+
     def check_screen_to_interact(self, screen: MatLike) -> OperationRoundResult | None:
         """
         判断画面 处理可能出现的需要交互的情况
         :param screen: 游戏画面
         :return: 是否有相关操作 有的话返回对应操作结果
         """
+        if self.readonly_navigation:
+            return self.round_fail('只读启动不处理奖励、选择或通用确认')
+
         for area_name in ('二周年自选奖励', '一周年自选奖励'):
             result = self.round_by_find_and_click_area(screen, '打开游戏', area_name)
             if result.is_success:
@@ -467,6 +592,8 @@ class EnterGame(ZOperation):
         :param screen: 游戏画面
         :return: 是否有相关操作 有的话返回对应操作结果
         """
+        if self.readonly_navigation:
+            return self.round_fail('只读启动不处理通用登录确认或重试')
         ocr_result_map = self.ctx.ocr.run_ocr(screen)
 
         target_word_list: list[str] = [
@@ -479,6 +606,7 @@ class EnterGame(ZOperation):
             target_word_list
         )
         if match_word is not None and match_word_mrl is not None and match_word_mrl.max is not None:
+            self._save_login_decision(screen, 'login_error')
             time.sleep(0.5)  # 等待画面稳定
             self.ctx.controller.click(match_word_mrl.max.center)
             return self.round_wait(status=match_word, wait=1)
@@ -590,10 +718,20 @@ class EnterGame(ZOperation):
         国服账号密码登录按钮会自动完成第一次进入点击，可能直接进入加载配置阶段；
         也可能因为截图时机直接进入第二次点击后的登录阶段。
         """
+        if self.readonly_navigation and self.force_login:
+            return self.round_fail('只读启动不允许切换账号或输入凭据')
+
         # 第一次点击进入游戏后，普通加载和资源更新都在这里分流。
         data_updated_result = self.check_game_data_updated(self.last_screenshot, back_to_check_screen=True)
         if data_updated_result is not None:
             return data_updated_result
+
+        if self.readonly_navigation:
+            blocked = self._readonly_policy.guard(self, self.last_screenshot)
+            if blocked is not None:
+                return blocked
+            if self._readonly_policy.classify(self, self.last_screenshot) is not None:
+                return self.round_success(EnterGame.STATUS_LOADING)
 
         if self.force_login and not self.already_login:
             result = self.round_by_find_and_click_area(self.last_screenshot, '打开游戏', '切换账号确定')
@@ -621,7 +759,21 @@ class EnterGame(ZOperation):
 
             self.resource_download_start_time = None
             if match_word == '点击进入游戏':
-                click_result = self.round_by_click_area('打开游戏', '点击进入游戏')
+                if self.readonly_navigation:
+                    if self.after_second_enter_click:
+                        return self.round_fail('只读启动已经完成两次进入点击')
+                    exhausted = self._readonly_policy.before_action(self)
+                    if exhausted is not None:
+                        return exhausted
+                if self.readonly_navigation:
+                    click_result = self.round_by_click_area(
+                        '打开游戏', '点击进入游戏',
+                        before_input=lambda: self._readonly_policy.input_allowed(self),
+                    )
+                    if not click_result.is_success:
+                        return self.round_fail('只读进入游戏点击失败，输入结果不明')
+                else:
+                    click_result = self.round_by_click_area('打开游戏', '点击进入游戏')
                 if click_result.is_success:
                     if self.after_first_enter_click:
                         self.after_second_enter_click = True
@@ -646,14 +798,19 @@ class EnterGame(ZOperation):
             return self.wait_resource_download()
 
         if self.after_second_enter_click:
+            if self.readonly_navigation:
+                return self.round_success(EnterGame.STATUS_LOADING)
             # 登录失败只会出现在加载配置后的第二次进入游戏点击之后。
             login_error_result = self.match_login_error(self.last_screenshot)
             if login_error_result is not None:
                 return login_error_result
             return self.round_success(EnterGame.STATUS_LOADING)
 
+        if self.readonly_navigation:
+            return self.round_fail('只读启动无法确认进入游戏或加载状态')
         return self.round_retry('进入游戏点击后等待', wait=1)
 
+    @node_from(from_name='画面识别', status=STATUS_READONLY_SCREEN)
     @node_from(from_name='点击进入游戏', status=STATUS_LOGIN_SUCCESS)
     @node_from(from_name='点击进入游戏', status=STATUS_LOADING)
     @operation_node(name='登录成功', timeout_seconds=MAX_LOADING_SECONDS, node_max_retry_times=9999)
@@ -667,6 +824,16 @@ class EnterGame(ZOperation):
         result = self.round_by_find_area(self.last_screenshot, '加载中', '加载中')
         if result.is_success:
             return self.round_wait(result.status, wait=2)
+
+        if self.readonly_navigation:
+            blocked = self._readonly_policy.guard(self, self.last_screenshot)
+            if blocked is not None:
+                return blocked
+            if self.is_gray_loading_screen(self.last_screenshot):
+                return self.round_wait(EnterGame.STATUS_LOADING, wait=2)
+            return self._readonly_policy.navigate(
+                self, self.last_screenshot, '大世界-普通', accept_world_variant=True,
+            )
 
         # 识别并点击弹窗
         interact_result = self.check_screen_to_interact(self.last_screenshot)

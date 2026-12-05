@@ -1,3 +1,4 @@
+import cv2
 from cv2.typing import MatLike
 
 from one_dragon.base.operation.operation_edge import node_from
@@ -10,13 +11,14 @@ from zzz_od.game_data.agent import AgentEnum
 from zzz_od.hollow_zero.event import hollow_event_utils
 from zzz_od.hollow_zero.hollow_exit_by_menu import HollowExitByMenu
 from zzz_od.operation.map_transport import MapTransport
+from zzz_od.operation.readonly_navigation import ReadonlyNavigation
 from zzz_od.operation.zzz_operation import ZOperation
 
 
 class BackToNormalWorld(ZOperation):
 
     def __init__(self, ctx: ZContext, ensure_normal_world: bool = False, allow_battle: bool = False,
-                 timeout_seconds: float = -1):
+                 timeout_seconds: float = -1, *, readonly_navigation: bool = False):
         """
         需要保证在任何情况下调用，都能返回大世界，让后续的应用可执行
 
@@ -29,13 +31,18 @@ class BackToNormalWorld(ZOperation):
                 本指令内部有 WAIT 分支不受重试上限约束，作为嵌套指令同步执行时
                 会占用调用方的一轮，调用方应设置超时避免被拖住。
         """
-        ZOperation.__init__(self, ctx, op_name=gt('返回大世界'), timeout_seconds=timeout_seconds)
+        ZOperation.__init__(self, ctx, op_name=gt('返回大世界'),
+                            timeout_seconds=min(timeout_seconds, 60) if readonly_navigation and timeout_seconds > 0 else (60 if readonly_navigation else timeout_seconds))
+
+        self.readonly_navigation: bool = readonly_navigation
+        self._readonly_policy: ReadonlyNavigation = ReadonlyNavigation()
 
         self.ensure_normal_world: bool = ensure_normal_world  # 是否回到普通大世界
         self.allow_battle: bool = allow_battle  # 是否允许战斗状态直接返回
         self.handle_init()
 
     def handle_init(self) -> None:
+        self._readonly_policy.reset()
         self.last_dialog_idx: int = -1  # 上次选择的对话选项下标
         self.click_exit_battle: bool = False  # 是否点击了退出战斗
         self.prefer_dialog_confirm: bool = False  # 第一次优先取消，后续确认/取消轮流点击
@@ -50,6 +57,12 @@ class BackToNormalWorld(ZOperation):
         识别游戏画面
         :return:
         """
+        if self.readonly_navigation:
+            return self._readonly_policy.navigate(
+                self, self.last_screenshot, '大世界-普通',
+                accept_world_variant=not self.ensure_normal_world,
+            )
+
         screen_name_list = ['大世界-普通', '大世界-勘域']
         current_screen = self.check_and_update_current_screen()
         if current_screen in screen_name_list:
@@ -198,6 +211,17 @@ class BackToNormalWorld(ZOperation):
         ocr_word_list: list[str] = [i.data for i in ocr_result_list]
         agent_name_list = [i.value.agent_name for i in AgentEnum] + ['小黑']
         agent_name_list = [gt(i, 'game') for i in agent_name_list]
+        idx1, idx2 = str_utils.find_most_similar(ocr_word_list, agent_name_list)
+        if idx1 is not None and idx2 is not None:
+            return True
+
+        # 小标题容易把“妮可”读成“妮司”。只重试这个区域，不降低名字匹配门槛。
+        title_image, _ = cv2_utils.crop_image(screen, area.rect)
+        if title_image.size == 0:
+            return False
+        title_image = cv2.resize(title_image, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+        ocr_result_list = self.ctx.ocr_service.get_ocr_result_list(image=title_image)
+        ocr_word_list = [i.data for i in ocr_result_list]
         idx1, idx2 = str_utils.find_most_similar(ocr_word_list, agent_name_list)
         return idx1 is not None and idx2 is not None
 
