@@ -63,7 +63,6 @@
 
 ## 本机副本同步说明
 
-本次修复在 `D:\Game\Tools\forks\OneDragon` 维护；日课实际使用的是 `D:\Game\Tools\Automation\ZZZTool`，核对版本为 `c16372ae`。修改 fork 不会自动改变日课所用代码，本次不更新生产、不启动或关闭游戏、不修改 Manager。
 
 待手控补跑结束并单独安排同步时：
 

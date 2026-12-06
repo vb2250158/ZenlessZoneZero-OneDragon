@@ -2,6 +2,9 @@ import os
 import subprocess
 import sys
 
+import win32process
+from pywintypes import error as Win32Error
+
 from one_dragon.base.operation.operation import Operation
 from one_dragon.base.operation.operation_edge import node_from
 from one_dragon.base.operation.operation_node import operation_node
@@ -19,9 +22,26 @@ class OpenGame(Operation):
         Operation.__init__(self, ctx, op_name=gt('打开游戏'),
                            need_check_game_win=False)
 
+    def _manager_window_ready(self, pid: str) -> bool:
+        if not pid.isdecimal() or not self.ctx.controller.init_game_win():
+            return False
+        hwnd = self.ctx.controller.game_win.get_hwnd()
+        if not hwnd:
+            return False
+        try:
+            return win32process.GetWindowThreadProcessId(hwnd)[1] == int(pid)
+        except Win32Error:
+            return False
+
     @operation_node(name='打开游戏', is_start_node=True, screenshot_before_round=False)
     def open_game(self) -> OperationRoundResult:
-        """禁用自动 HDR + 启动游戏 exe。"""
+        """沿用当前客户端，独立运行时保留游戏启动设置。"""
+        manager_pid = os.environ.get("YEYU_GAMER_ZZZ_ATTACH_PID")
+        if manager_pid is not None:
+            if not self._manager_window_ready(manager_pid):
+                return self.round_fail('找不到由米哈游启动器启动的本轮游戏窗口')
+            return self.round_success()
+
         hdr_op = DisableAutoHDR(self.ctx)
         hdr_op.execute()
 
@@ -61,7 +81,13 @@ class OpenGame(Operation):
     @node_from(from_name='打开游戏')
     @operation_node(name='等待游戏打开', node_max_retry_times=60, screenshot_before_round=False)
     def wait_game(self) -> OperationRoundResult:
-        """等游戏窗口就绪 → 激活窗口 + 恢复 HDR。"""
+        """确认游戏窗口后交给进入游戏步骤。"""
+        manager_pid = os.environ.get("YEYU_GAMER_ZZZ_ATTACH_PID")
+        if manager_pid is not None:
+            if not self._manager_window_ready(manager_pid):
+                return self.round_fail('本轮绝区零窗口已经退出或变化')
+            self.ctx.controller.active_window()
+            return self.round_success()
         self.ctx.controller.init_game_win()
         if self.ctx.controller.is_game_window_ready:
             self.ctx.controller.active_window()
