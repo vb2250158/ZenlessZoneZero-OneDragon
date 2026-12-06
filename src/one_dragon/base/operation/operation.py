@@ -359,7 +359,8 @@ class Operation(OperationBase):
             self._add_node(open_and_enter_game)
 
             no_game_edge = OperationEdge(check_game_window, open_and_enter_game, success=False)
-            with_game_edge = OperationEdge(check_game_window, start_node)
+            ready_node = open_and_enter_game if self._enter_ready_window() else start_node
+            with_game_edge = OperationEdge(check_game_window, ready_node)
             enter_game_edge = OperationEdge(open_and_enter_game, start_node)
 
             self._node_edges_map[check_game_window.cn] = [no_game_edge, with_game_edge]
@@ -378,6 +379,10 @@ class Operation(OperationBase):
         if node.cn in self._node_map:
             raise ValueError(f'存在重复的节点 {node.cn}')
         self._node_map[node.cn] = node
+
+    def _enter_ready_window(self) -> bool:
+        """Whether this operation needs game entry even when a window exists."""
+        return False
 
     def check_game_window(self) -> OperationRoundResult:
         """检查游戏窗口是否准备就绪。
