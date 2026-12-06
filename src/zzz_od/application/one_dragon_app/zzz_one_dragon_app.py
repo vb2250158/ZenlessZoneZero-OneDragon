@@ -1,8 +1,11 @@
+import os
+
 from one_dragon.base.operation.application import application_const
 from one_dragon.base.operation.one_dragon_app import OneDragonApp
 from zzz_od.application.zzz_application import ZApplication
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.enter_game.open_and_enter_game import OpenAndEnterGame
+from zzz_od.operation.enter_game.open_game import MANAGER_ATTACH_PID_ENV
 from zzz_od.operation.enter_game.switch_account import SwitchAccount
 
 
@@ -25,6 +28,10 @@ class ZOneDragonApp(OneDragonApp, ZApplication):
             op_to_enter_game=op_to_enter_game,
             op_to_switch_account=op_to_switch_account,
         )
+
+    def _enter_ready_window(self) -> bool:
+        # HoYoPlay can hand off a game window while it is still downloading or logging in.
+        return MANAGER_ATTACH_PID_ENV in os.environ
 
 
 def __debug():

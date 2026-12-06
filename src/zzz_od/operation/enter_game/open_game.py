@@ -14,6 +14,8 @@ from one_dragon.utils.log_utils import log
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.enter_game.auto_hdr import DisableAutoHDR, EnableAutoHDR
 
+MANAGER_ATTACH_PID_ENV = "YEYU_GAMER_ZZZ_ATTACH_PID"
+
 
 class OpenGame(Operation):
 
@@ -36,7 +38,7 @@ class OpenGame(Operation):
     @operation_node(name='打开游戏', is_start_node=True, screenshot_before_round=False)
     def open_game(self) -> OperationRoundResult:
         """沿用当前客户端，独立运行时保留游戏启动设置。"""
-        manager_pid = os.environ.get("YEYU_GAMER_ZZZ_ATTACH_PID")
+        manager_pid = os.environ.get(MANAGER_ATTACH_PID_ENV)
         if manager_pid is not None:
             if not self._manager_window_ready(manager_pid):
                 return self.round_fail('找不到由米哈游启动器启动的本轮游戏窗口')
@@ -82,7 +84,7 @@ class OpenGame(Operation):
     @operation_node(name='等待游戏打开', node_max_retry_times=60, screenshot_before_round=False)
     def wait_game(self) -> OperationRoundResult:
         """确认游戏窗口后交给进入游戏步骤。"""
-        manager_pid = os.environ.get("YEYU_GAMER_ZZZ_ATTACH_PID")
+        manager_pid = os.environ.get(MANAGER_ATTACH_PID_ENV)
         if manager_pid is not None:
             if not self._manager_window_ready(manager_pid):
                 return self.round_fail('本轮绝区零窗口已经退出或变化')
