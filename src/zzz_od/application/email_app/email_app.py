@@ -1,6 +1,6 @@
 from one_dragon.base.operation.operation_edge import node_from
 from one_dragon.base.operation.operation_node import operation_node
-from one_dragon.base.operation.operation_notify import node_notify, NotifyTiming
+from one_dragon.base.operation.operation_notify import NotifyTiming, node_notify
 from one_dragon.base.operation.operation_round_result import OperationRoundResult
 from zzz_od.application.email_app import email_app_const
 from zzz_od.application.zzz_application import ZApplication
@@ -22,13 +22,6 @@ class EmailApp(ZApplication):
             app_id=email_app_const.APP_ID,
             op_name=email_app_const.APP_NAME,
         )
-
-    def handle_init(self) -> None:
-        """
-        执行前的初始化 由子类实现
-        注意初始化要全面 方便一个指令重复使用
-        """
-        pass
 
     @operation_node(name='打开邮件', is_start_node=True)
     def goto_email(self) -> OperationRoundResult:
