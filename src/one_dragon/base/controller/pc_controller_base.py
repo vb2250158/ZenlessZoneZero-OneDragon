@@ -40,6 +40,8 @@ if TYPE_CHECKING:
 
 class PcControllerBase(ControllerBase):
 
+    game_window_class = PcGameWindow
+
     MOUSEEVENTF_MOVE = 0x0001
     MOUSEEVENTF_LEFTDOWN = 0x0002
     MOUSEEVENTF_LEFTUP = 0x0004
@@ -56,7 +58,7 @@ class PcControllerBase(ControllerBase):
         ControllerBase.__init__(self)
         self.standard_width: int = standard_width
         self.standard_height: int = standard_height
-        self.game_win: PcGameWindow = PcGameWindow(standard_width, standard_height)
+        self.game_win: PcGameWindow = self.game_window_class(standard_width, standard_height)
 
         self.keyboard_controller: KeyboardMouseController = KeyboardMouseController()
         self.xbox_controller: XboxButtonController | None = None
@@ -147,8 +149,11 @@ class PcControllerBase(ControllerBase):
                     self.btn_controller.tap(key)
             return
         if self.background_mode:
-            self._send_activate()
+            if not self._send_activate():
+                return
             self._ensure_gamepad_mode()
+            if self.game_win.get_hwnd() is None:
+                return
         self.btn_controller.tap(key)
 
     def btn_press(self, key: str, press_time: float | None = None) -> None:
@@ -167,8 +172,11 @@ class PcControllerBase(ControllerBase):
                     self.btn_controller.press(key, press_time)
             return
         if self.background_mode:
-            self._send_activate()
+            if not self._send_activate():
+                return
             self._ensure_gamepad_mode()
+            if self.game_win.get_hwnd() is None:
+                return
         self.btn_controller.press(key, press_time)
 
     def btn_release(self, key: str) -> None:
@@ -305,7 +313,7 @@ class PcControllerBase(ControllerBase):
         try:
             win32gui.SendMessage(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE, 0)
             time.sleep(0.01)
-            return True
+            return self.game_win.get_hwnd() == hwnd
         except Exception:
             log.error('发送 WM_ACTIVATE 失败', exc_info=True)
             return False
@@ -370,14 +378,17 @@ class PcControllerBase(ControllerBase):
 
         if not task_permits_input():
             return False
+        hwnd = self.game_win.get_hwnd()
+        if hwnd is None:
+            return False
         with owned_foreground_click(
-            self.game_win.get_hwnd(),
+            hwnd,
             (int(click_pos.x), int(click_pos.y)),
             self.game_win.active,
         ) as can_press:
             def permitted() -> bool:
                 """归属检查之后再读任务状态，作为按下前最后一项检查。"""
-                return can_press() and task_permits_input()
+                return can_press() and self.game_win.get_hwnd() == hwnd and task_permits_input()
 
             if not permitted():
                 log.error('游戏窗口未取得点击点归属，取消前台点击')
@@ -418,8 +429,11 @@ class PcControllerBase(ControllerBase):
             log.error(f'后台模式: 未找到动作 {gamepad_key} 的手柄键映射')
             return False
 
+        if self.game_win.get_hwnd() is None:
+            return False
         self._ensure_gamepad_mode()
-        self._send_activate()
+        if not self._send_activate():
+            return False
 
         try:
             if len(raw_keys) == 1:
@@ -459,8 +473,12 @@ class PcControllerBase(ControllerBase):
             time.sleep(0.01)
 
         try:
+            if self.game_win.get_hwnd() != hwnd:
+                return False
             win32gui.SendMessage(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE, 0)
             time.sleep(0.01)
+            if self.game_win.get_hwnd() != hwnd:
+                return False
 
             win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, 0)
             if press_time > 0:

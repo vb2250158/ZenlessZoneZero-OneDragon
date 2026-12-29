@@ -1,16 +1,147 @@
 import ctypes
+import os
 import time
+from pathlib import Path
 
+import pyautogui
+import win32api
+import win32gui
+import win32process
+import win32ts
 from cv2.typing import MatLike
+from pywintypes import error as Win32Error
 
 from one_dragon.base.controller.pc_controller_base import PcControllerBase
+from one_dragon.base.controller.pc_game_window import PcGameWindow
 from one_dragon.utils import cv2_utils
 from zzz_od.config.game_config import GameConfig
 from zzz_od.const import game_const
 from zzz_od.screen_area.screen_normal_world import ScreenNormalWorldEnum
 
 
+class ZGameWindow(PcGameWindow):
+    """只借用同一桌面中与本次配置一致的已开客户端。"""
+
+    account = None
+    _bound: tuple[int, int, int, Path, bool] | None = None
+
+    @staticmethod
+    def _process_info(pid: int) -> tuple[Path, int]:
+        # OK-Manager 使用原始 FILETIME。转成 datetime 会丢最后一位。
+        handle = win32api.OpenProcess(0x1000, False, pid)
+        try:
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            ptr = ctypes.c_void_p(int(handle))
+            image = ctypes.create_unicode_buffer(32768)
+            size = ctypes.c_ulong(len(image))
+            stamps = [ctypes.c_ulonglong() for _ in range(4)]
+            if not kernel.QueryFullProcessImageNameW(ptr, 0, image, ctypes.byref(size)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if not kernel.GetProcessTimes(ptr, *(ctypes.byref(v) for v in stamps)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return Path(image.value), stamps[0].value
+        finally:
+            handle.Close()
+
+    def _matches(self, hwnd: int) -> bool:
+        try:
+            if not self.account or not win32gui.IsWindowVisible(hwnd) or win32gui.GetWindowText(hwnd) != self.win_title:
+                return False
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            if not pid or win32ts.ProcessIdToSessionId(pid) != win32ts.ProcessIdToSessionId(os.getpid()):
+                return False
+            path, stamp = self._process_info(pid)
+            if not path.is_absolute() or path.name.lower() != 'zenlesszonezero.exe' or path != Path(self.account.game_path):
+                return False
+            env = os.environ
+            managed = 'OK_MANAGER_SCRIPT_ID' in env or any(k.startswith('OK_MANAGER_CLIENT_') for k in env)
+            if managed and (
+                env.get('OK_MANAGER_SCRIPT_ID') != 'zzz-od'
+                or env.get('OK_MANAGER_CLIENT_PID') != str(pid)
+                or env.get('OK_MANAGER_CLIENT_HWND') != str(hwnd)
+                or env.get('OK_MANAGER_CLIENT_CREATED') != str(stamp)
+                or Path(env.get('OK_MANAGER_CLIENT_IMAGE', '')) != path
+                or self.win_title != '绝区零' or self.account.game_region != 'cn'
+            ):
+                return False
+            if not stamp or win32process.GetWindowThreadProcessId(hwnd)[1] != pid:
+                return False
+            identity = (hwnd, pid, stamp, path, managed)
+            if self._bound is None:
+                self._bound = identity
+            return self._bound == identity
+        except (OSError, Win32Error, TypeError, ValueError):
+            return False
+
+    def init_win(self) -> None:
+        self._clear_cached_window()
+        if not self.win_title or (self.managed and 'OK_MANAGER_SCRIPT_ID' not in os.environ):
+            return
+        try:
+            if 'OK_MANAGER_SCRIPT_ID' in os.environ:
+                # 受管助手会在基类上按本轮句柄绑定，保留其会话检查。
+                super().init_win()
+                if self._hWnd and self._matches(self._hWnd):
+                    return
+                self._clear_cached_window()
+            expected = os.environ.get('OK_MANAGER_CLIENT_HWND')
+            wins = [w for w in pyautogui.getWindowsWithTitle(self.win_title)
+                    if w.title == self.win_title and expected in (None, str(w._hWnd))]
+        except (OSError, Win32Error):
+            return
+        if len(wins) == 1 and self._matches(wins[0]._hWnd):
+            self._win, self._hWnd = wins[0], wins[0]._hWnd
+
+    def get_hwnd(self) -> int | None:
+        hwnd = super().get_hwnd()
+        if hwnd and self._win and self._win._hWnd == hwnd and self._matches(hwnd):
+            return hwnd
+        return None
+
+    def get_win(self):
+        return self._win if self.get_hwnd() is not None else None
+
+    @property
+    def is_win_valid(self) -> bool:
+        return self.get_hwnd() is not None
+
+    def active(self) -> bool:
+        return self.is_win_valid and super().active()
+
+    def begin_run(self) -> None:
+        self._clear_cached_window()
+        # 同一受管进程不能因下一轮缺少环境变量而退回独立模式。
+        if not self.managed:
+            self._bound = None
+
+    @property
+    def managed(self) -> bool:
+        return self._bound is not None and self._bound[-1]
+
+    @property
+    def bound(self) -> bool:
+        return self._bound is not None
+
+    @property
+    def binding(self) -> tuple | None:
+        return self._bound
+
+
 class ZPcController(PcControllerBase):
+    game_window_class = ZGameWindow
+    game_win: ZGameWindow
+
+    def close_game(self) -> None:
+        if self.game_win.bound and self.is_game_window_ready:
+            super().close_game()
+
+    def btn_tap(self, key: str) -> None:
+        if self.is_game_window_ready:
+            super().btn_tap(key)
+
+    def btn_press(self, key: str, press_time: float | None = None) -> None:
+        if self.is_game_window_ready:
+            super().btn_press(key, press_time)
 
     def __init__(
             self,
@@ -45,6 +176,7 @@ class ZPcController(PcControllerBase):
             self.enable_background_mode(self.game_config.background_gamepad_type)
         else:
             self.enable_foreground_mode()
+        self.game_win.begin_run()
         return PcControllerBase.init_before_context_run(self)
 
     def get_mouse_flash_duration(self) -> float:

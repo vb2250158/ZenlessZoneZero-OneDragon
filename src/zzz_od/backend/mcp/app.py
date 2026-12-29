@@ -74,21 +74,12 @@ if TYPE_CHECKING:
 
 
 def make_open_game(backend: ZzzBackendContext) -> Callable:
-    """构造 ``open_game`` tool(模块级,便于独立测试)。
-
-    enter=True(默认)跑 ``OpenAndEnterGame``(打开+自动登录,到大世界);
-    enter=False 跑 ``OpenGame``(打开+等窗口就绪,停在打开游戏 ready 态,不登录)。
-    """
+    """连接现有客户端，按需确认游戏画面。"""
     async def open_game(
-        enter: Annotated[bool, Field(description="True=打开+自动登录到大世界;False=只打开停在 ready 态不登录")] = True,
+        enter: Annotated[bool, Field(description="True=连接并确认大世界画面，False=只连接已有窗口")] = True,
         block: Annotated[bool, Field(description="True=阻塞到完成;False=立刻返回,用 get_run_status 查进度")] = True,
     ) -> RunStartOut | RunFinishOut:
-        """打开游戏(可选自动登录)。长耗时,需交互式桌面。操作类(会启动游戏进程,可能登录)。
-
-        enter=False 只打开 + 等窗口就绪,停在「打开游戏」ready 态(不登录),
-        供调用方分步驱动登录流程。
-        单跑道:已有运行时受理被拒(RunStartRefusedError,可先 stop_run 再重试)。
-        """
+        """连接已打开的绝区零客户端。请先从官方启动器进入游戏。"""
         from zzz_od.operation.enter_game.open_and_enter_game import OpenAndEnterGame
         from zzz_od.operation.enter_game.open_game import OpenGame
         op_factory = (lambda ctx: OpenGame(ctx)) if not enter else (lambda ctx: OpenAndEnterGame(ctx))
@@ -99,7 +90,9 @@ def make_open_game(backend: ZzzBackendContext) -> Callable:
             st = backend.query_status()
             return RunStartOut.from_backend(RunStartResult(app=st.app, started_at=st.started_at))
         result: OperationResult = await asyncio.wrap_future(future)  # 中断 cancel 的是 await,底层 _run 继续
-        if enter:
+        if result.success and getattr(result, 'data', None) == 'attached':
+            status = result.status
+        elif enter:
             status = '成功打开并进入绝区零游戏' if result.success else f'打开游戏失败: {result.status}'
         else:
             status = '成功打开游戏(未登录)' if result.success else f'打开游戏失败: {result.status}'
@@ -381,7 +374,7 @@ def create_mcp_server(backend: ZzzBackendContext, name: str = "zzz_od") -> MCPSe
         return InputTextOut.from_backend(backend.input_text(text, use_clipboard))
 
     # 运行类 / 查询类工厂 tool:annotations(含 title)在注册时传(函数定义在 service_app.py)
-    mcp.tool(annotations=ToolAnnotations(title="打开游戏"))(make_open_game(backend))
+    mcp.tool(annotations=ToolAnnotations(title="连接游戏"))(make_open_game(backend))
     mcp.tool(annotations=ToolAnnotations(title="运行一条龙"))(make_run_one_dragon(backend))
     mcp.tool(annotations=ToolAnnotations(title="运行独立应用"))(make_run_standalone_app(backend))
     mcp.tool(annotations=ToolAnnotations(read_only_hint=True, title="列出可运行应用"))(make_list_applications(backend))

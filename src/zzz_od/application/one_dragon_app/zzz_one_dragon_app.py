@@ -1,11 +1,12 @@
-import os
-
+from one_dragon.base.config.one_dragon_config import InstanceRun
 from one_dragon.base.operation.application import application_const
 from one_dragon.base.operation.one_dragon_app import OneDragonApp
+from one_dragon.base.operation.operation_edge import node_from
+from one_dragon.base.operation.operation_node import operation_node
+from one_dragon.base.operation.operation_round_result import OperationRoundResult
 from zzz_od.application.zzz_application import ZApplication
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.enter_game.open_and_enter_game import OpenAndEnterGame
-from zzz_od.operation.enter_game.open_game import MANAGER_ATTACH_PID_ENV
 from zzz_od.operation.enter_game.switch_account import SwitchAccount
 
 
@@ -30,8 +31,31 @@ class ZOneDragonApp(OneDragonApp, ZApplication):
         )
 
     def _enter_ready_window(self) -> bool:
-        # HoYoPlay can hand off a game window while it is still downloading or logging in.
-        return MANAGER_ATTACH_PID_ENV in os.environ
+        return self.ctx.is_game_window_ready and self.ctx.controller.game_win.managed is True
+
+    def handle_init(self) -> None:
+        config = self.ctx.one_dragon_config
+        if config.instance_run == InstanceRun.ALL.value.value:
+            selected = config.instance_list_in_od
+            if selected and (config.current_active_instance not in selected
+                             or (len(selected) > 1 and self.ctx.controller.game_win.managed)):
+                raise RuntimeError('当前窗口与所选实例不符，已保留原账号')
+        super().handle_init()
+        self.ctx.prepare_auto_close()
+
+    @node_from(from_name='运行应用组')
+    @operation_node(name='切换实例配置', screenshot_before_round=False)
+    def switch_instance(self) -> OperationRoundResult:
+        current = self._instance_list[self._instance_idx]
+        target = self._instance_list[(self._instance_idx + 1) % len(self._instance_list)]
+        if current.idx != target.idx:
+            cfg = self.ctx.game_account_config
+            other = type(cfg)(target.idx)
+            if (not self.ctx.is_game_window_ready or self.ctx.controller.game_win.managed
+                    or not cfg.game_path or cfg.game_path != other.game_path
+                    or cfg.game_client != other.game_client or not other.has_login_info):
+                return self.round_fail('已保留当前游戏。请从官方启动器打开下一实例后再运行')
+        return super().switch_instance()
 
 
 def __debug():

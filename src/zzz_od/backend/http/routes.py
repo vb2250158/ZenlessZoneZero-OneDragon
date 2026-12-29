@@ -129,7 +129,7 @@ async def handle_game_analyze(backend: ZzzBackendContext, request: Request | Non
 
 
 async def handle_game_enter(backend: ZzzBackendContext, request: Request | None = None) -> Response:
-    """处理 ``POST /game/enter?block=``：打开并进入绝区零游戏。
+    """处理 ``POST /game/enter?block=``：连接绝区零并确认大世界画面。
 
     通过 ``backend.start_run('http', op_factory)`` 异步派发；``block=true``（默认）
     阻塞到运行结束并返回结果文本，``block=false`` 立刻返回已启动状态。
@@ -155,6 +155,8 @@ async def handle_game_enter(backend: ZzzBackendContext, request: Request | None 
         return JSONResponse({'started': True, 'source': 'http', 'started_at': st.started_at,
                              'hint': '用 /game/status 查进度与结果'})
     result = await asyncio.wrap_future(future)
+    if result.success and getattr(result, 'data', None) == 'attached':
+        return JSONResponse({'result': result.status})
     msg = '成功打开并进入绝区零游戏' if result.success else f'打开游戏失败: {result.status}'
     return JSONResponse({'result': msg})
 

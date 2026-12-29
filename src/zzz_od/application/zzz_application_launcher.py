@@ -22,9 +22,15 @@ class ZApplicationLauncher(ApplicationLauncher):
             help='只查看奖励状态，不领取、购买或修改原领奖记录',
         )
 
+    def set_temp_instance_config(self, instance_indices: list[int]) -> bool:
+        if self.ctx.current_instance_idx not in instance_indices:
+            return False
+        return super().set_temp_instance_config(instance_indices)
+
     def run_application(self, args: argparse.Namespace) -> None:
         """通过现有运行上下文执行独立应用，不重放每日领取。"""
         if args.reward_status is None:
+            self.ctx.cli_close_game = args.close_game
             return super().run_application(args)
         from one_dragon.utils.log_utils import log
         from zzz_od.application.reward_status_inspection.reward_status_inspection_factory import (

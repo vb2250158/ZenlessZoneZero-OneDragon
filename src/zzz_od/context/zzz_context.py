@@ -102,6 +102,73 @@ class ZContext(OneDragonContext):
         else:
             return 'ZenlessZoneZero'
 
+    cli_close_game: bool | None = None
+    _close_token: tuple | None = None
+
+    def _close_identity(self) -> tuple | None:
+        """仅在自动关窗的首尾核对本轮角色，不记录画面或账号。"""
+        import hashlib
+        import re
+        from logging import DEBUG
+
+        import cv2
+
+        from one_dragon.utils.log_utils import log
+
+        try:
+            if (not self.is_game_window_ready or self.controller.game_win.managed
+                    or log.isEnabledFor(DEBUG)):
+                return None
+            def current():
+                window = self.controller.game_win
+                return self.controller, window, window.binding, self.current_instance_idx
+
+            before = current()
+            if not before[2]:
+                return None
+            frame = self.controller.get_screenshot(independent=True)
+            if frame is None or frame.shape[:2] != (1080, 1920):
+                return None
+            # 仅支持已校验的九位布局。扩大到屏幕右边缘复读，避免首尾截断和数字前缀误判。
+            seen = None
+            for right in (1893, 1920):
+                roi = frame[1047:1076, 1745:right]
+                raw = self.ocr.run_ocr_single_line(cv2.resize(roi, None, fx=2, fy=2), threshold=0.95)
+                match = re.fullmatch(r'UID[:：]?([0-9]{9})', re.sub(r'\s', '', raw), re.I)
+                if not match or (seen is not None and seen != match[1]):
+                    return None
+                seen = match[1]
+            if self.is_game_window_ready and current() == before:
+                return before, hashlib.sha256(seen.encode('ascii')).digest()
+        except Exception:
+            # 识别异常不能中断应用，亦不向日志写入 OCR 输入。
+            return None
+        return None
+
+    def prepare_auto_close(self) -> None:
+        from one_dragon.base.config.one_dragon_config import AfterDoneOpEnum
+
+        enabled = self.cli_close_game
+        if enabled is None:
+            enabled = self.one_dragon_config.after_done == AfterDoneOpEnum.CLOSE_GAME.value.value
+        self._close_token = self._close_identity() if enabled else None
+
+    def allow_auto_close(self, result) -> bool:
+        from one_dragon.base.operation.application.application_run_context import (
+            RunFinishReason,
+        )
+        from one_dragon.utils.log_utils import log
+
+        if self.run_context.last_run_result is not result or not self.run_context.is_context_stop:
+            return False
+        token, self._close_token = self._close_token, None
+        if (result.finish_reason == RunFinishReason.COMPLETED and token is not None
+                and token == self._close_identity() and self.run_context.last_run_result is result
+                and self.run_context.is_context_stop):
+            return True
+        log.warning('本轮未完成或未确认同一角色和窗口，已保留游戏')
+        return False
+
     def on_switch_instance(self) -> None:
         """
         切换实例后更新 controller 的窗口标题和账号配置
@@ -113,6 +180,7 @@ class ZContext(OneDragonContext):
             return
 
         new_win_title = self._get_win_title()
+        controller.game_win.account = self.game_account_config
         controller.set_window_title(new_win_title)
         controller.sync_game_config(self.game_config)
 
@@ -129,6 +197,7 @@ class ZContext(OneDragonContext):
                 standard_height=self.project_config.screen_standard_height
             )
             # 初始化窗口标题
+            self.controller.game_win.account = self.game_account_config
             self.controller.set_window_title(self._get_win_title())
 
     def init_for_application(self) -> None:

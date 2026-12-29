@@ -29,7 +29,7 @@ def execute_after_done(
 ) -> None:
     """执行结束后动作。
 
-    正常完成和运行失败都会执行；用户手动停止与未启动不执行。
+    正常完成和运行失败都会执行，借用已有窗口的控制器可在失败时保留游戏。
     """
     from one_dragon.base.operation.application.application_run_context import (
         RunFinishReason,
@@ -49,7 +49,9 @@ def execute_after_done(
         return
 
     if request.close_game and ctx.controller is not None:
-        ctx.controller.close_game()
+        check = getattr(type(ctx), 'allow_auto_close', None)
+        if check is None or check(ctx, run_result):
+            ctx.controller.close_game()
     if request.shutdown_seconds is not None:
         cmd_utils.shutdown_sys(request.shutdown_seconds)
     if request.hibernate:

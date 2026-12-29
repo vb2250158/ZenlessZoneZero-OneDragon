@@ -279,18 +279,8 @@ class WorldPatrolApp(ZApplication):
         self.ctx.controller.stop_moving_forward()
 
     def _restart_game_for_ui_disappeared(self) -> OperationRoundResult:
-        if self.op_to_enter_game is None:
-            return self.round_fail(status='未提供打开游戏方式')
-
         self._stop_route_actions()
-        self.ctx.controller.close_game()
-        time.sleep(5)
-
-        enter_result = self.op_to_enter_game.execute()
-        if not enter_result.success:
-            return self.round_fail(status=f'重开游戏失败 {enter_result.status}')
-
-        return self.round_success(status='重开游戏成功')
+        return self.round_fail(status='巡逻界面丢失，已保留游戏。请从官方启动器恢复后再运行')
 
 
 def __debug():

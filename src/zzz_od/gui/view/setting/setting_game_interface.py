@@ -77,7 +77,7 @@ class SettingGameInterface(VerticalScrollInterface):
         self.help_opt = HelpCard(
             url='https://one-dragon.com/zzz/zh/setting/setting_game.html',
             title='设置说明',
-            content='游戏路径、输入方式等基础设置，建议首次使用前检查一遍',
+            content='先从官方启动器进入游戏。游戏路径用于核对已打开的客户端',
         )
         content_widget.add_widget(self.help_opt)
 
@@ -101,7 +101,7 @@ class SettingGameInterface(VerticalScrollInterface):
         self.hdr_btn_disable = PushButton(text=gt('禁用 HDR'), icon=FluentIcon.SETTING, parent=self)
         self.hdr_btn_disable.clicked.connect(self._on_hdr_disable_clicked)
         self.hdr_btn = MultiPushSettingCard(icon=FluentIcon.SETTING, title='切换 HDR 状态',
-                                            content='仅影响手动启动游戏，一条龙启动游戏会自动禁用 HDR',
+                                            content='连接游戏时保留当前 HDR 设置',
                                             btn_list=[self.hdr_btn_disable, self.hdr_btn_enable])
         basic_group.addSettingCard(self.hdr_btn)
 
@@ -193,7 +193,8 @@ class SettingGameInterface(VerticalScrollInterface):
         background_group = ExpandSettingCardGroup(
             icon=FluentIcon.ROBOT,
             title='后台模式（测试版）',
-            content='需要虚拟手柄驱动和 PrintWindow 截图方式。运行时会短暂抢占鼠标进行点击操作，无需游戏窗口置顶。请勿在前台玩支持手柄的游戏。',
+            content='需要虚拟手柄驱动和 PrintWindow 截图，无需置顶。\n会短暂占用鼠标，勿同时玩支持手柄的游戏。',
+            content_wrap=True,
         )
 
         self.background_mode_switch = SwitchSettingCard(
@@ -249,7 +250,8 @@ class SettingGameInterface(VerticalScrollInterface):
         return background_group
 
     def _get_launch_argument_group(self) -> QWidget:
-        launch_argument_group = ExpandSettingCardGroup(icon=FluentIcon.SETTING, title='启动参数')
+        launch_argument_group = ExpandSettingCardGroup(icon=FluentIcon.SETTING, title='启动参数（连接已有窗口时不生效）')
+        launch_argument_group.setEnabled(False)
 
         self.launch_argument_switch = SwitchSettingCard(icon=FluentIcon.SETTING, title='启动参数')
         launch_argument_group.addHeaderWidget(self.launch_argument_switch.btn)
