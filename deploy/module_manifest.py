@@ -58,6 +58,7 @@ if not getattr(sys, 'frozen', False):
     import threading
     import time
     import traceback
+    import unicodedata
     import urllib.error
     import urllib.parse
     import urllib.request
@@ -96,7 +97,7 @@ if not getattr(sys, 'frozen', False):
     from ctypes import wintypes
     from ctypes.wintypes import DWORD, HANDLE, RECT, SHORT, UINT, WCHAR, WORD
     from cv2.typing import MatLike
-    from dataclasses import asdict, dataclass, field, fields
+    from dataclasses import asdict, dataclass, field, fields, replace
     from datetime import UTC, datetime, timedelta
     from email.header import Header
     from email.mime.image import MIMEImage
