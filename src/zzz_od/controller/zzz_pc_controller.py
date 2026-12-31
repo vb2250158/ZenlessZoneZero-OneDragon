@@ -1,5 +1,6 @@
 import ctypes
 import os
+import stat
 import time
 from pathlib import Path
 
@@ -24,6 +25,7 @@ class ZGameWindow(PcGameWindow):
 
     account = None
     _bound: tuple[int, int, int, Path, bool] | None = None
+    _bound_file: tuple[int, int] | None = None
 
     @staticmethod
     def _process_info(pid: int) -> tuple[Path, int]:
@@ -51,8 +53,22 @@ class ZGameWindow(PcGameWindow):
             if not pid or win32ts.ProcessIdToSessionId(pid) != win32ts.ProcessIdToSessionId(os.getpid()):
                 return False
             path, stamp = self._process_info(pid)
-            if not path.is_absolute() or path.name.lower() != 'zenlesszonezero.exe' or path != Path(self.account.game_path):
+            configured = Path(self.account.game_path)
+            if not path.is_absolute() or path.name.lower() != 'zenlesszonezero.exe':
                 return False
+            image = path.stat()
+            if not stat.S_ISREG(image.st_mode):
+                return False
+            # 账户可能保存启动器的目录别名。只允许解析到同一路径的同一文件，
+            # 管家交接和窗口绑定仍使用进程报告的原始路径。
+            if configured != path:
+                if not configured.is_absolute() or configured.name.lower() != path.name.lower():
+                    return False
+                try:
+                    if configured.resolve(strict=True) != path.resolve(strict=True) or not configured.samefile(path):
+                        return False
+                except RuntimeError:  # Python 3.11 解析循环链接
+                    return False
             env = os.environ
             managed = 'OK_MANAGER_SCRIPT_ID' in env or any(k.startswith('OK_MANAGER_CLIENT_') for k in env)
             if managed and (
@@ -67,9 +83,11 @@ class ZGameWindow(PcGameWindow):
             if not stamp or win32process.GetWindowThreadProcessId(hwnd)[1] != pid:
                 return False
             identity = (hwnd, pid, stamp, path, managed)
+            file_id = (image.st_dev, image.st_ino)
             if self._bound is None:
                 self._bound = identity
-            return self._bound == identity
+                self._bound_file = file_id
+            return self._bound == identity and self._bound_file == file_id
         except (OSError, Win32Error, TypeError, ValueError):
             return False
 
@@ -113,6 +131,7 @@ class ZGameWindow(PcGameWindow):
         # 同一受管进程不能因下一轮缺少环境变量而退回独立模式。
         if not self.managed:
             self._bound = None
+            self._bound_file = None
 
     @property
     def managed(self) -> bool:
